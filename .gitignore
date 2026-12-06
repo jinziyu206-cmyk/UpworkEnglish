@@ -1,0 +1,14 @@
+# 本地后端
+.venv/
+server/.env
+server/.env.local
+.cache/
+logs/
+__pycache__/
+*.pyc
+
+# 旧版前端备份
+frontend-legacy/
+
+# 打包产物
+*.zip

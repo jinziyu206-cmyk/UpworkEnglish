@@ -1,0 +1,5 @@
+【强制技术约束，生成代码必须 100% 遵守以下 4 条底线，严禁违背】：
+1. 样式引入规范：严禁使用不稳定的动态 JS CDN（如 cdn.tailwindcss.com 或 unpkg 根域名）。前端 HTML 必须使用本地相对路径（如 <link rel="stylesheet" href="libs/tailwind.min.css">）或单文件内联 <style> 编写样式，确保本地双击 file:// 打开或断网时 100% 正常渲染。
+2. API Key 安全规范：纯前端 HTML 严禁尝试直接读取本地 .env 文件，也严禁把 API Key 硬编码在前端。前端必须预留配置弹窗将测试 Key 存入 localStorage，或通过请求本地/云端后端接口（如 /api/chat）中转调用。
+3. Gemini SDK 规范：所有涉及调用 Google Gemini 大模型的 Python 后端代码，必须使用最新官方库 `google-genai`（即 `from google import genai` 和 `client = genai.Client()`），严禁使用已废弃的旧版 `google-generativeai` 库；读取 .env 时必须兼容 `AQ.` 或 `AIzaSy` 开头的密钥。
+4. 代码完整性：输出代码时必须保持结构完整、函数名与全局状态（AppState）严格对齐，禁止省略关键逻辑。

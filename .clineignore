@@ -1,0 +1,6 @@
+frontend/libs/
+frontend/data/
+scripts/
+.git/
+node_modules/
+
