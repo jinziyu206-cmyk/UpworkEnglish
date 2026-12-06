@@ -159,7 +159,7 @@ node scripts\ui_shot.mjs "http://127.0.0.1:8000/index.html" "logs\ui-shot.png" 3
 | 提示「Gemini 拒绝了请求（无权限）」 | Key 有效但项目没权限：去 AI Studio 确认该 Key 所属项目已启用 Generative Language API |
 | 提示「Gemini 返回限流（429）」 | 免费额度/每分钟配额用尽，等一会儿；本地限额也会返回 429，但会提示「本地调用已达上限」 |
 | 一直转圈然后切演示数据 | 上游超时（默认 45s）。检查代理，或临时调大 `REQUEST_TIMEOUT_MS` |
-| 端口 8000 被占用 | 改 `server/app.py` 末尾的 `port`，前端会跟着探 `8000`，端口改了要同步改 `frontend/js/ai-service.js` 的 `detectBase()` |
+| 端口 8000 被占用 | 改 `server/app.py` 末尾的 `port`，前端会跟着探 `8000`，端口改了要同步改 `js/ai-service.js` 的 `detectBase()` |
 | 想彻底不花钱 | `scripts\set_key.py --mode mock`，或配置里设 `AI_MODE=mock`、`DAILY_REQUEST_LIMIT=0` |
 
 ## 9. 目录说明
@@ -168,8 +168,7 @@ node scripts\ui_shot.mjs "http://127.0.0.1:8000/index.html" "logs\ui-shot.png" 3
 server/        本地后端（FastAPI + google-genai + 成本控制）
   .env             项目共享配置（可提交）
   .env.local       本机私有配置（你的 Key，git 忽略）
-frontend/      Web 版页面（自包含 CSS，无 CDN）
-frontend-legacy/  旧 Tailwind 版备份，未接入 AI，仅作对照
+index.html + js/  Web 版页面（自包含 CSS，无 CDN）
 scripts/       冒烟测试、控制层单测、上层探针、前端回归
 logs/          用量日志（自动生成）
 .cache/ai/     结果缓存（自动生成）

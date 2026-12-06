@@ -13,7 +13,9 @@ from dotenv import load_dotenv
 
 SERVER_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SERVER_DIR.parent
-FRONTEND_DIR = ROOT_DIR / "frontend"
+APP_DIR = ROOT_DIR  # 页面就是项目根：index.html + js/（不再有 frontend/ 一层）
+INDEX_FILE = APP_DIR / "index.html"
+JS_DIR = APP_DIR / "js"
 CACHE_DIR = ROOT_DIR / ".cache" / "ai"
 LOG_DIR = ROOT_DIR / "logs"
 USAGE_LOG = LOG_DIR / "ai-usage.jsonl"

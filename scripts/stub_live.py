@@ -16,11 +16,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "server"))
 
 from fastapi import FastAPI  # noqa: E402
-from fastapi.responses import JSONResponse  # noqa: E402
+from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 import mock  # noqa: E402
-from config import FRONTEND_DIR  # noqa: E402
+from config import INDEX_FILE, JS_DIR  # noqa: E402
 
 MODEL = "gemini-3.5-flash-lite"
 TASKS = ("evaluate", "replies", "teleprompter", "simulate", "review", "final")
@@ -82,8 +82,14 @@ async def run(task: str, body: dict):
     }
 
 
-if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+if JS_DIR.is_dir():
+    app.mount("/js", StaticFiles(directory=str(JS_DIR)), name="js")
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index_page():
+    return FileResponse(INDEX_FILE, media_type="text/html; charset=utf-8")
 
 
 if __name__ == "__main__":

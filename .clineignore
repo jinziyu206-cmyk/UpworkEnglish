@@ -1,6 +1,10 @@
-frontend/libs/
-frontend/data/
-scripts/
-.git/
+*.zip
+*.rar
+*.png
+*.jpg
+*.jpeg
+*backup*
+*old*
 node_modules/
-
+dist/
+*legacy*

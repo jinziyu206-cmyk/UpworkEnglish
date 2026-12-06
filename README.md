@@ -4,7 +4,7 @@
 
 两条交付线：
 
-- **Web 版**（`frontend/` + `server/`）：真实调用 Gemini，本机 Python 后端代理，浏览器里没有任何 Key。
+- **Web 版**（根目录 `index.html` + `js/` + `server/`）：真实调用 Gemini，本机 Python 后端代理，浏览器里没有任何 Key。
 - **小红书小工具版**（`overseas-copilot-minitool/`，打包 `.zip`）：容器禁网，走离线数据；后续接平台自带 AI（见「下一步」）。
 
 ---
@@ -90,22 +90,23 @@ python -m venv .venv
 ## 目录结构
 
 ```
-start.cmd / start.ps1   一键启动（只用 .venv，不受系统 python 影响）
+index.html              页面（自包含 CSS，无 CDN）
+js/                     前端脚本 app / ai-mock / ai-service / battle-mode
 server/                 本地后端
-  app.py                  FastAPI 入口 + /api/* 六个端点
+  app.py                  FastAPI 入口 + /api/* 六个端点，只对外开 index.html 与 /js
   schema.py               出参契约（pydantic）
   prompts.py              六个任务的提示词
   llm.py                  调用、缓存、配额、重试、记账
   mock.py                 离线演示数据（与契约同构）
   .env / .env.local       共享配置 / 本机私有配置
-frontend/               Web 页面（自包含 CSS，无 CDN）
-frontend-legacy/        旧 Tailwind 版备份，仅作对照，未接 AI
+start.cmd / start.ps1   一键启动（只用 .venv，不受系统 python 影响）
 scripts/                set_key / smoke_ai / test_control / probe_upstream / stub_live / ui_check.mjs / ui_shot.mjs
 docs/RUN.md             运行与排障
-overseas-copilot-minitool/   小红书小工具源码（离线版）
-minitool-package/            小工具另一份快照（同源）
+overseas-copilot-minitool/   小红书小工具源码（打包源，Zip 产物放上层 Upload_ver/）
 .skill/                 小工具封装规范与打包审计脚本
 ```
+
+工作区约定：本目录是**唯一可改的副本**，`D:\AItools_Workspace\overseas-copilot` 下另有 `00_通用模板/`、`Upload_ver/`（发布包存放），那两个不要动。
 
 ---
 
@@ -114,7 +115,7 @@ minitool-package/            小工具另一份快照（同源）
 1. 前端不引用外部 CDN，样式本地或内联。
 2. 浏览器零 Key；Key 只在服务端配置文件里，永远不经过 HTTP 响应体。
 3. 后端统一用 `google-genai`（`from google import genai`），兼容 `AQ.` / `AIzaSy` 两种 Key。
-4. 改字段契约必须同步 `server/schema.py` → `server/mock.py` → `frontend/js/ai-mock.js` → 渲染层。
+4. 改字段契约必须同步 `server/schema.py` → `server/mock.py` → `js/ai-mock.js` → 渲染层。
 5. 新增付费调用路径必须同时具备：缓存键、配额检查、`logs/ai-usage.jsonl` 记账。
 6. 小红书容器内禁止 `fetch` / `XHR` / CDN / 外部资源；打包后用 `.skill/minitool-zip-builder/scripts/audit_artifact.py` 审计。
 

@@ -1,20 +1,22 @@
 """海外接单商务副驾 · 本地 AI 后端。
 
 一个进程同时提供：
-- 静态页面（frontend/）
+- 静态页面（项目根的 index.html + /js，不再有 frontend/ 一层）
 - /api/* 六个 AI 任务端点（Key 只在这里使用）
+
+只用两条白名单路径对外，不挂整目录：server/.env.local 这类文件必须拿不到。
 """
 
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 import llm
-from config import FRONTEND_DIR, settings
+from config import INDEX_FILE, JS_DIR, settings
 
 app = FastAPI(title="Overseas Copilot API", version="1.0.0")
 
@@ -207,8 +209,17 @@ async def final(body: FinalIn):
     )
 
 
-if FRONTEND_DIR.exists():
-    app.mount("/", StaticFiles(directory=str(FRONTEND_DIR), html=True), name="frontend")
+# 页面：只开 index.html 与 /js，项目根的其他目录（server/.venv/.cache/logs）不对外
+if JS_DIR.is_dir():
+    app.mount("/js", StaticFiles(directory=str(JS_DIR)), name="js")
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index_page():
+    if not INDEX_FILE.exists():
+        return JSONResponse(status_code=500, content={"error": "missing_index", "message": f"找不到 {INDEX_FILE}"})
+    return FileResponse(INDEX_FILE, media_type="text/html; charset=utf-8")
 
 
 if __name__ == "__main__":
