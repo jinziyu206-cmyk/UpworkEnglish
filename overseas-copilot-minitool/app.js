@@ -1,4 +1,8 @@
-/* 海外接单商务副驾 · 小工具内联版逻辑（经典脚本，ES2017 基线） */
+/* 海外接单商务副驾 · 小工具逻辑（经典脚本，ES2017 基线）
+ *
+ * 数据来源优先级：平台 AI（window.xhs.AI，见 ai.js）→ 离线引擎（本文件 AIService）。
+ * 任何 AI 失败都回落离线引擎，并在结果下方标注来源，不会白屏或留空。
+ */
 (function () {
   'use strict';
 
@@ -6,28 +10,94 @@
   var KEY_PROJECTS = 'overseas_copilot_projects_v1';
   var KEY_PERSONA = 'overseas_copilot_persona_v1';
 
+  /* 优先用平台 Storage（客户端 9.46+）；老版本或平台不可用时用内存 + localStorage 兜底。
+   * 内存缓存让读取保持同步，写入时同步更新缓存并异步落盘。 */
   var storage = (function () {
-    var usable = false;
     var mem = {};
-    try {
-      window.localStorage.setItem('__probe__', '1');
-      window.localStorage.removeItem('__probe__');
-      usable = true;
-    } catch (e) {
-      usable = false;
+    var platform = null;
+    var legacy = (function () {
+      try {
+        window.localStorage.setItem('__probe__', '1');
+        window.localStorage.removeItem('__probe__');
+        return window.localStorage;
+      } catch (e) {
+        return null;
+      }
+    }());
+
+    function readLegacy(key) {
+      if (!legacy) return null;
+      try { return legacy.getItem(key); } catch (e) { return null; }
     }
-    return {
-      get: function (key) {
-        if (usable) {
-          try { return window.localStorage.getItem(key); } catch (e) { return mem[key] || null; }
+
+    function clientVersion() {
+      var options = window.xhs && window.xhs.launchOptions;
+      var build = Number(options && options.miniToolEnv && options.miniToolEnv.buildVersion) || 0;
+      return Math.floor(build / 1000);
+    }
+
+    function pickPlatform() {
+      var miniTool = window.xhs && window.xhs.miniTool;
+      if (!miniTool) return null;
+      if (typeof miniTool.getStorage !== 'function' || typeof miniTool.setStorage !== 'function') return null;
+      var version = clientVersion();
+      if (version && version < 9460) return null;
+      return miniTool;
+    }
+
+    function write(key, value) {
+      if (platform) {
+        try {
+          var request = platform.setStorage({ key: key, data: value });
+          if (request && typeof request['catch'] === 'function') request['catch'](function () {});
+        } catch (e) {
+          /* 落盘失败不影响内存态，界面已有数据 */
         }
-        return mem[key] || null;
+        return;
+      }
+      if (legacy) {
+        try { legacy.setItem(key, value); } catch (e) { /* 内存态仍然可用 */ }
+      }
+    }
+
+    function readPlatform(key) {
+      return new Promise(function (resolve) {
+        try {
+          resolve(platform.getStorage({ key: key }));
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    }
+
+    return {
+      hydrate: function () {
+        mem[KEY_PROJECTS] = readLegacy(KEY_PROJECTS);
+        mem[KEY_PERSONA] = readLegacy(KEY_PERSONA);
+
+        platform = pickPlatform();
+        if (!platform) return Promise.resolve(false);
+
+        var keys = [KEY_PROJECTS, KEY_PERSONA];
+        var jobs = keys.map(function (key) {
+          return readPlatform(key).then(function (result) {
+            var data = result && result.data;
+            if (typeof data === 'string' && data) {
+              mem[key] = data;          // 平台里有数据：以平台为准
+            } else if (mem[key]) {
+              write(key, mem[key]);     // 平台为空、历史数据在：一次性迁移过去
+            }
+            return true;
+          })['catch'](function () { return false; });
+        });
+        return Promise.all(jobs).then(function () { return true; });
+      },
+      get: function (key) {
+        return mem[key] === undefined ? null : mem[key];
       },
       set: function (key, value) {
-        if (usable) {
-          try { window.localStorage.setItem(key, value); return; } catch (e) { mem[key] = value; return; }
-        }
         mem[key] = value;
+        write(key, value);
       }
     };
   }());
@@ -171,6 +241,27 @@
   /* ============ 三、工具函数 ============ */
   var STAGES = ['1.破冰竞标', '2.谈需求', '3.报价砍价', '4.防改需求', '5.汇报进度', '6.催尾款'];
 
+  /* ---- 平台 AI 通道（失败即回落离线引擎） ---- */
+  function aiRun(task, payload) {
+    if (!window.MiniAI) return Promise.reject(new Error('AI_UNAVAILABLE'));
+    return window.MiniAI.run(task, payload);
+  }
+
+  function aiNote(error) {
+    return window.MiniAI ? window.MiniAI.note(error) : '';
+  }
+
+  function engineLabel() {
+    if (window.MiniAI && window.MiniAI.available()) return '平台 AI · ' + window.MiniAI.model;
+    return '离线引擎';
+  }
+
+  function sourceTag(kind, noteText) {
+    var label = kind === 'ai' ? '来源：平台 AI' : '来源：离线引擎';
+    if (noteText) label += '（' + noteText + '）';
+    return '<p class="t-2xs faint" style="margin-top:8px;">' + esc(label) + '</p>';
+  }
+
   function esc(value) {
     return String(value === null || value === undefined ? '' : value)
       .replace(/&/g, '&amp;')
@@ -209,7 +300,8 @@
   /* ============ 四、状态 ============ */
   var state = {
     currentProjectId: null,
-    activeTool: 'evaluate'
+    activeTool: 'evaluate',
+    lastEvalText: ''
   };
 
   function currentProject() {
@@ -344,6 +436,7 @@
               '<div class="row"><span class="memo-title">🤖 AI 连续记忆已挂载</span></div>' +
               '<p class="mt-sm"><span class="memo-k">底线约定：</span>' + esc(project.bottomLine || '未设置') + '</p>' +
               '<p class="mt-sm"><span class="memo-k">当前进展：</span>' + esc(project.historyNotes || '暂无') + '</p>' +
+              '<p class="mt-sm" style="font-size:10.5px; color:#94a3b8;">引擎：' + esc(engineLabel()) + '</p>' +
             '</div>' +
             '<div class="tools">' +
               toolTileHtml('evaluate', '🔍', '商业评估&写信', '看穿坑点并生成双渠道回复') +
@@ -551,18 +644,41 @@
     var text = input.value.trim();
     if (!text) { toast('请先粘贴客户消息或需求内容'); return; }
 
+    var project = currentProject();
+    var persona = AppState.getPersona();
+    state.lastEvalText = text;
     area.innerHTML = '<p class="loading pulse">正在结合项目底线分析潜在坑点…</p>';
-    AIService.evaluateBusiness(currentProject(), text).then(function (res) {
-      area.innerHTML = evalReportHtml(res);
+
+    aiRun('evaluate', { project: project, persona: persona, text: text }).then(function (res) {
+      area.innerHTML = evalReportHtml(res) + sourceTag('ai');
+    })['catch'](function (error) {
+      var noteText = aiNote(error);
+      AIService.evaluateBusiness(project, text).then(function (res) {
+        area.innerHTML = evalReportHtml(res) + sourceTag('offline', noteText);
+      });
     });
   }
 
   function chooseDecision(decision) {
     var area = byId('replies-area');
     if (!area) return;
+    var project = currentProject();
+    var persona = AppState.getPersona();
     area.innerHTML = '<p class="loading pulse">正在按你的人设生成聊天版与邮件版…</p>';
-    AIService.generateReplies(currentProject(), decision, AppState.getPersona()).then(function (res) {
-      area.innerHTML = repliesHtml(res);
+
+    aiRun('replies', {
+      project: project,
+      persona: persona,
+      decision: decision,
+      condition: '',
+      text: state.lastEvalText
+    }).then(function (res) {
+      area.innerHTML = repliesHtml(res) + sourceTag('ai');
+    })['catch'](function (error) {
+      var noteText = aiNote(error);
+      AIService.generateReplies(project, decision, persona).then(function (res) {
+        area.innerHTML = repliesHtml(res) + sourceTag('offline', noteText);
+      });
     });
   }
 
@@ -573,8 +689,11 @@
     var goal = goalInput.value.trim();
     if (!goal) { toast('请输入本次会议目标'); return; }
 
+    var project = currentProject();
+    var persona = AppState.getPersona();
     area.innerHTML = '<p class="loading pulse">正在生成专属提词器…</p>';
-    AIService.generateTeleprompter(currentProject(), goal).then(function (res) {
+
+    function paintTeleprompter(res, kind, noteText) {
       var agenda = res.agenda.map(function (line) { return '<p class="t-xs lead">· ' + esc(line) + '</p>'; }).join('');
       var shield = res.shield.map(function (line) { return '<p class="t-xs lead">🛡️ ' + esc(line) + '</p>'; }).join('');
       area.innerHTML = '' +
@@ -584,7 +703,16 @@
           res.icebreaker.map(function (line) { return '<p class="t-xs lead">' + esc(line) + '</p>'; }).join('') +
           '<p class="mt-sm"><span class="memo-k">2. 核心议题主导句式：</span></p>' + agenda +
           '<p class="mt-sm"><span class="memo-k">3. 突发加需求挡箭牌：</span></p>' + shield +
-        '</div>';
+        '</div>' + sourceTag(kind, noteText);
+    }
+
+    aiRun('teleprompter', { project: project, persona: persona, goal: goal }).then(function (res) {
+      paintTeleprompter(res, 'ai');
+    })['catch'](function (error) {
+      var noteText = aiNote(error);
+      AIService.generateTeleprompter(project, goal).then(function (res) {
+        paintTeleprompter(res, 'offline', noteText);
+      });
     });
   }
 
@@ -595,8 +723,11 @@
     var reply = input.value.trim();
     if (!reply) { toast('请先输入你的应对英文'); return; }
 
+    var project = currentProject();
+    var persona = AppState.getPersona();
     area.innerHTML = '<p class="loading pulse">参谋正在提炼高光并给出进阶建议…</p>';
-    AIService.simulateClient(currentProject(), reply).then(function (res) {
+
+    function paintSimulate(res, kind, noteText) {
       area.innerHTML = '' +
         '<div class="rep rep-green">' +
           '<p class="t-xs strong">🌟 演练高光反馈（去评判鼓励模式）</p>' +
@@ -605,7 +736,16 @@
             '<p class="t-2xs strong">💡 更具掌控力的进阶表达：</p>' +
             '<p class="t-2xs muted mt-sm">' + esc(res.upgradedReply) + '</p>' +
           '</div>' +
-        '</div>';
+        '</div>' + sourceTag(kind, noteText);
+    }
+
+    aiRun('simulate', { project: project, persona: persona, reply: reply }).then(function (res) {
+      paintSimulate(res, 'ai');
+    })['catch'](function (error) {
+      var noteText = aiNote(error);
+      AIService.simulateClient(project, reply).then(function (res) {
+        paintSimulate(res, 'offline', noteText);
+      });
     });
   }
 
@@ -616,35 +756,62 @@
     var text = input.value.trim();
     if (!text) { toast('请先贴入聊天记录'); return; }
 
-    var list = AppState.getProjects();
-    for (var i = 0; i < list.length; i += 1) {
-      if (list[i].id === state.currentProjectId) {
-        list[i].historyNotes = (list[i].historyNotes ? list[i].historyNotes + ' | ' : '') + '最新约定：已同步阶段进展并确认边界。';
-        AppState.saveProjects(list);
-        break;
+    var project = currentProject();
+    var persona = AppState.getPersona();
+    area.innerHTML = '<p class="loading pulse">正在提炼新约定并更新档案…</p>';
+
+    function saveNotes(noteText) {
+      var list = AppState.getProjects();
+      for (var i = 0; i < list.length; i += 1) {
+        if (list[i].id === state.currentProjectId) {
+          list[i].historyNotes = noteText;
+          AppState.saveProjects(list);
+          break;
+        }
       }
     }
 
-    area.innerHTML = '' +
-      '<div class="rep">' +
-        '<p class="t-xs strong">✅ 记忆档案已自动更新</p>' +
-        '<p class="t-2xs muted mt-sm">最新约定已写入左侧记忆卡，后续写信与提词会自动遵循。</p>' +
-        '<div class="score-grid mt">' +
-          '<div class="score-box"><div class="score-num">92</div><div class="score-cap">边界清晰度</div></div>' +
-          '<div class="score-box"><div class="score-num">88</div><div class="score-cap">专业信任感</div></div>' +
-          '<div class="score-box"><div class="score-num">95</div><div class="score-cap">报价守护力</div></div>' +
-        '</div>' +
-      '</div>';
-
-    var memo = document.querySelector('.memo');
-    if (memo) {
+    function paintMemo() {
+      var memo = document.querySelector('.memo');
       var proj = currentProject();
-      if (proj) {
-        memo.innerHTML = '<div class="row"><span class="memo-title">🤖 AI 连续记忆已挂载</span></div>' +
-          '<p class="mt-sm"><span class="memo-k">底线约定：</span>' + esc(proj.bottomLine || '未设置') + '</p>' +
-          '<p class="mt-sm"><span class="memo-k">当前进展：</span>' + esc(proj.historyNotes || '暂无') + '</p>';
-      }
+      if (!memo || !proj) return;
+      memo.innerHTML = '<div class="row"><span class="memo-title">🤖 AI 连续记忆已挂载</span></div>' +
+        '<p class="mt-sm"><span class="memo-k">底线约定：</span>' + esc(proj.bottomLine || '未设置') + '</p>' +
+        '<p class="mt-sm"><span class="memo-k">当前进展：</span>' + esc(proj.historyNotes || '暂无') + '</p>' +
+        '<p class="mt-sm" style="font-size:10.5px; color:#94a3b8;">引擎：' + esc(engineLabel()) + '</p>';
     }
+
+    function paintReview(res, kind, noteText) {
+      var agreements = (res.newAgreements || []).map(function (line) {
+        return '<p class="t-2xs muted">· ' + esc(line) + '</p>';
+      }).join('');
+      area.innerHTML = '' +
+        '<div class="rep">' +
+          '<p class="t-xs strong">✅ 记忆档案已更新</p>' +
+          '<p class="t-2xs muted mt-sm">' + esc(res.summary) + '</p>' +
+          (agreements ? '<div class="mt-sm">' + agreements + '</div>' : '') +
+          '<div class="score-grid mt">' +
+            '<div class="score-box"><div class="score-num">' + esc(String(res.scores.boundary)) + '</div><div class="score-cap">边界清晰度</div></div>' +
+            '<div class="score-box"><div class="score-num">' + esc(String(res.scores.trust)) + '</div><div class="score-cap">专业信任感</div></div>' +
+            '<div class="score-box"><div class="score-num">' + esc(String(res.scores.price)) + '</div><div class="score-cap">报价守护力</div></div>' +
+          '</div>' +
+        '</div>' + sourceTag(kind, noteText);
+      paintMemo();
+    }
+
+    aiRun('review', { project: project, persona: persona, transcript: text }).then(function (res) {
+      saveNotes(res.updatedNotes || res.newAgreements.join(' | '));
+      paintReview(res, 'ai');
+    })['catch'](function (error) {
+      var noteText = aiNote(error);
+      saveNotes((project && project.historyNotes ? project.historyNotes + ' | ' : '') + '最新约定：已同步阶段进展并确认边界。');
+      paintReview({
+        summary: '最新约定已写入左侧记忆卡，后续写信与提词会自动遵循。',
+        newAgreements: [],
+        scores: { boundary: 92, trust: 88, price: 95 },
+        updatedNotes: ''
+      }, 'offline', noteText);
+    });
   }
 
   function runFinal() {
@@ -653,21 +820,13 @@
     var area = byId('final-result');
     if (!incomeNode || !hoursNode || !area) return;
 
+    var project = currentProject();
+    var persona = AppState.getPersona();
     var income = Number(incomeNode.value) || 0;
     var hours = Number(hoursNode.value) || 1;
     area.innerHTML = '<p class="loading pulse">正在生成 5 大维度职业资产报告…</p>';
 
-    AIService.generateFinalReport(currentProject(), income, hours).then(function (res) {
-      area.innerHTML = '' +
-        '<div class="rep rep-amber">' +
-          '<p class="t-sm strong">🏆 项目结项全维度复盘报告</p>' +
-          blockHtml('1. 商业分析与真实时薪 ROI', res.roi) +
-          blockHtml('2. 可复用经验与微产品转化建议', res.assets) +
-          blockHtml('3. 沟通表现高光与升级建议', res.communication) +
-          blockHtml('4. 英文面试 STAR 素材', res.star) +
-          blockHtml('5. 避坑红黑榜与下个接单方向', res.redBlack) +
-        '</div>';
-
+    function archive() {
       var list = AppState.getProjects();
       for (var i = 0; i < list.length; i += 1) {
         if (list[i].id === state.currentProjectId) {
@@ -677,7 +836,29 @@
           break;
         }
       }
+    }
+
+    function paintFinal(res, kind, noteText) {
+      area.innerHTML = '' +
+        '<div class="rep rep-amber">' +
+          '<p class="t-sm strong">🏆 项目结项全维度复盘报告</p>' +
+          blockHtml('1. 商业分析与真实时薪 ROI', res.roi) +
+          blockHtml('2. 可复用经验与微产品转化建议', res.assets) +
+          blockHtml('3. 沟通表现高光与升级建议', res.communication) +
+          blockHtml('4. 英文面试 STAR 素材', res.star) +
+          blockHtml('5. 避坑红黑榜与下个接单方向', res.redBlack) +
+        '</div>' + sourceTag(kind, noteText);
+      archive();
       toast('项目已归档到「已完结」');
+    }
+
+    aiRun('final', { project: project, persona: persona, income: income, hours: hours }).then(function (res) {
+      paintFinal(res, 'ai');
+    })['catch'](function (error) {
+      var noteText = aiNote(error);
+      AIService.generateFinalReport(project, income, hours).then(function (res) {
+        paintFinal(res, 'offline', noteText);
+      });
     });
   }
 
@@ -822,18 +1003,30 @@
   }
 
   function boot() {
-    try {
-      ensureDefaultProject();
-      render();
-      fillProfileForm();
-      document.addEventListener('click', onAction, false);
-      document.addEventListener('keydown', onKeydown, false);
-    } catch (error) {
-      var container = byId('battle-view');
-      if (container) {
-        container.innerHTML = '<div class="card pad"><p class="t-sm strong">初始化失败</p>' +
-          '<p class="t-xs muted mt-sm">请退出后重新打开；若仍失败，请反馈该提示。</p></div>';
+    document.addEventListener('click', onAction, false);
+    document.addEventListener('keydown', onKeydown, false);
+
+    var started = false;
+    function start() {
+      if (started) return;
+      started = true;
+      try {
+        ensureDefaultProject();
+        render();
+        fillProfileForm();
+      } catch (error) {
+        var container = byId('battle-view');
+        if (container) {
+          container.innerHTML = '<div class="card pad"><p class="t-sm strong">初始化失败</p>' +
+            '<p class="t-xs muted mt-sm">请退出后重新打开；若仍失败，请反馈该提示。</p></div>';
+        }
       }
+    }
+
+    try {
+      storage.hydrate().then(start)['catch'](start);
+    } catch (error) {
+      start();
     }
   }
 

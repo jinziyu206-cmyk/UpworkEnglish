@@ -47,7 +47,7 @@
 ## 快速开始
 
 ```powershell
-cd D:\AItools_Workspace\overseas-copilot
+cd D:\AItools_Workspace\overseas-copilot\01_UpworkEnglish
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r server\requirements.txt
 .\.venv\Scripts\python.exe scripts\set_key.py     # 读剪贴板里的 Key，写入 server\.env.local 并立即验证
@@ -64,6 +64,30 @@ python -m venv .venv
 打开 <http://localhost:8000>。徽标含义：`AI 在线`（真实调用）/ `演示模式`（没读到 Key）/ `后端未连接`（后端没起）。
 
 完整说明（代理、配额、自检脚本、故障排查）见 **[docs/RUN.md](docs/RUN.md)**。
+
+---
+
+## 小红书小工具（zip）
+
+源码在 `overseas-copilot-minitool/`，产物放上层 `Upload_ver/`。
+
+| 项 | 值 |
+| --- | --- |
+| appId | `6b156613ebbfa50015cd3c79` |
+| 当前产物 | `Upload_ver\overseas-copilot-minitool-v2.zip`（25.9 KB，3 个文件，`index.html` 在根） |
+| 文件 | `index.html`（自包含样式）/ `ai.js`（平台 AI 适配）/ `app.js`（业务 + 离线引擎） |
+| AI 来源 | 优先 `window.xhs.AI` 的 `DeepSeek-V4.1-Flash-1017`；未注入 / 未加白 / 额度用完 / 内容被拦 / 超时 / 返回格式异常，全部自动回落离线引擎，并在结果下方标注来源与原因 |
+| 数据存储 | 优先平台 `setStorage`/`getStorage`（客户端 9.46+），老版本回落内存 + `localStorage`；旧数据一次性迁移到平台存储 |
+
+打包与自测：
+
+```powershell
+.\.venv\Scripts\python.exe .skill\minitool-zip-builder\scripts\audit_artifact.py overseas-copilot-minitool
+Compress-Archive -Path overseas-copilot-minitool\* -DestinationPath ..\Upload_ver\overseas-copilot-minitool-v2.zip -Force
+$env:CDP_PORT=9333; node scripts\minitool_check.mjs        # 16 项断言：平台 AI / 回落 / 无 undefined
+```
+
+上传前请自行完成三步验证（我这边只做到本地桩验证）：**创服平台模拟器跑一遍完整流程 → Android 真机扫码 → iOS 真机扫码**。真机上没看到「来源：平台 AI」时，说明该 appId 还没加白，此时走离线引擎属于预期行为，需在群里提交 uid 让平台加白。
 
 ---
 
@@ -108,6 +132,21 @@ overseas-copilot-minitool/   小红书小工具源码（打包源，Zip 产物�
 
 工作区约定：本目录是**唯一可改的副本**，`D:\AItools_Workspace\overseas-copilot` 下另有 `00_通用模板/`、`Upload_ver/`（发布包存放），那两个不要动。
 
+### 本轮清理（2026-12-07）
+
+父目录 `overseas-copilot\` 现在只剩 `00_通用模板`、`01_UpworkEnglish`、`Upload_ver` 三个目录；下面这些已删除（内容都在 git 历史里）：
+
+| 删除项 | 原因 |
+| --- | --- |
+| `api\generate.js`（0 B） | 早期 Vercel 函数空壳，无任何引用 |
+| `frontend\libs\tailwind.min.js`（0 B） | CDN 兜底残留，页面自包含样式后不再使用 |
+| `frontend\css\custom.css` | 旧版样式，新版 `index.html` 无引用 |
+| 根目录 `js\ai-service.js` | 游离的旧副本，与 `frontend\js\ai-service.js` 不同版本、无人引用 |
+| `frontend-legacy\` | 旧 Tailwind 版备份，只为对照保留，现已无用 |
+| `minitool-package\` | 与 `overseas-copilot-minitool\` 完全同源的第二份快照 |
+| `worker\`（空目录） | 早期设想的后台进程，从未实现 |
+| 父级 `README.md`、`.clineignore` | 与新目录下的同名文件重复 |
+
 ---
 
 ## 技术底线
@@ -123,9 +162,9 @@ overseas-copilot-minitool/   小红书小工具源码（打包源，Zip 产物�
 
 ## 下一步
 
-- **小红书接平台 AI**：`window.xhs.AI.createModel("DeepSeek-V4.1-Flash-1017").generateText(...)`，零 Key、非流式、每用户每天 100 次；需要 appId 加白，未加白自动回落离线逻辑。注意旧模型 `deepseek-v4-flash` 已于 2026-12-07 下线。
+- **小红书 appId 加白**：`window.xhs.AI` 已接好，但内测阶段需要给 `6b156613ebbfa50015cd3c79` 的 uid 加白，真机才会走平台模型；未加白自动回落离线引擎，不影响可用性。
 - **单价配置**：`server/pricing.json` 里填 `input_per_1m` / `output_per_1m` 后，页面才会显示估算金额（现在只报 token 与次数，不猜价格）。
-- **内容深度**：会前急救、甲方演练等模块的案例库扩充。
+- **内容深度**：会前急救、甲方演练等模块的案例库扩充；注意小工具侧同一套 prompt 在 `ai.js` 里，改的时候两边一起改。
 
 ---
 
