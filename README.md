@@ -19,13 +19,14 @@
 | 前端 | ✅ 重写 | 自包含 CSS，零 CDN、零构建，375px 已验证 |
 | Key 管理 | ✅ | 一键写入 + 热加载，不需要重启后端 |
 | 成本控制 | ✅ | 缓存 / 配额 / 重试上限 / 并发合并 / 用量记账，测试默认不产生付费调用 |
-| 小红书 zip | 🚧 | 离线版已打包；接平台 AI 待做 |
+| 小红书 zip | ✅ | 已接平台 AI + 离线规则引擎双通道，`Upload_ver\overseas-copilot-minitool-v2.zip` 待真机验证 |
 
 **验证记录**
 
 - `scripts/test_control.py`：11 项全 PASS（缓存穿透与命中、并发合并、配额、记账）。
 - `scripts/smoke_ai.py`：六个任务契约全 PASS（mock 模式，不花钱）。
 - `scripts/ui_check.mjs`：21 项全 PASS，分别覆盖 mock 与 live 桩两种状态。
+- `scripts/minitool_check.mjs`：19 项全 PASS（平台 AI 走通 / 未加白回落 / 离线读原文 / 额度提示 / 空 choices / 记忆写回 / 整页无 undefined）。
 - 真实调用：`status: ok`，`latency_ms: 3181`，模型 `gemini-3.5-flash-lite`。
 
 ---
@@ -40,7 +41,8 @@
 | `python server\app.py` 报 `ModuleNotFoundError: No module named 'fastapi'` | 在 `D:\` 用系统 Python 执行，依赖却装在项目自己的 `.venv` 里 | 新增 `start.cmd` / `start.ps1` 一键启动；文档写明必须用 `.\.venv\Scripts\python.exe` |
 | 改了 `.env` 必须重启，且单测偶发拿不到 Key | 热加载首次读取时把「文件里没有的键」全部清掉，误删了外部进程/测试传入的环境变量 | 只清理「上一轮由配置文件注入」的键；`.env` 与 `.env.local` 任一变化都触发重载 |
 | 截图里「阶段进度该亮的没亮」 | 缩放查看的视觉误判，加上 `captureBeyondViewport` 在无头浏览器里的渲染假象 | 改为断言计算样式（`rgb(15,23,42)` + 白字），截图改 clip 方式并先清 `localStorage` |
-| 小红书里想「填 Key + 模型」直接调 Gemini | 容器禁 `fetch` / `XMLHttpRequest` / 外部资源，填了也发不出请求；平台文档也要求移除包内 API Key | 改走平台注入的 `window.xhs.AI`（零 Key、无 token 费用），未加白或超配额时静默回落离线引擎式 |
+| 小红书里想「填 Key + 模型」直接调 Gemini | 容器禁 `fetch` / `XMLHttpRequest` / 外部资源，填了也发不出请求；平台文档也要求移除包内 API Key | 改走平台注入的 `window.xhs.AI`（零 Key、无 token 费用），未加白或超配额时静默回落离线规则引擎 |
+| 真机上「AI 好像没读我输入的内容，只给默认回答」 | 平台 AI 未加白时整条链路落到离线引擎，而旧离线引擎只看 `text.length > 160` 分风险，潜台词、成本、建议全是写死的同一套话术，任何输入都同一个答案 | 新增 `analyzeInput()` 按原文抽金额 / 工期词 / 加需求词 / 含糊词 / 砍价词，重写评估、写信、演练、复盘四处的离线分支，输出回引原文片段；来源标签改为「来源：离线规则引擎 · 结果由你贴的原文规则生成」；Web 版经实测本来就区分输入（同一接口不同 text 返回不同结论），无需改动 |
 
 ---
 
@@ -74,9 +76,10 @@ python -m venv .venv
 | 项 | 值 |
 | --- | --- |
 | appId | `6b156613ebbfa50015cd3c79` |
-| 当前产物 | `Upload_ver\overseas-copilot-minitool-v2.zip`（25.9 KB，3 个文件，`index.html` 在根） |
+| 当前产物 | `Upload_ver\overseas-copilot-minitool-v2.zip`（29 KB，3 个文件，`index.html` 在根） |
 | 文件 | `index.html`（自包含样式）/ `ai.js`（平台 AI 适配）/ `app.js`（业务 + 离线引擎） |
-| AI 来源 | 优先 `window.xhs.AI` 的 `DeepSeek-V4.1-Flash-1017`；未注入 / 未加白 / 额度用完 / 内容被拦 / 超时 / 返回格式异常，全部自动回落离线引擎，并在结果下方标注来源与原因 |
+| AI 来源 | 优先 `window.xhs.AI` 的 `DeepSeek-V4.1-Flash-1017`；未注入 / 未加白 / 额度用完 / 内容被拦 / 超时 / 返回格式异常，全部自动回落离线规则引擎，并在结果下方标注来源与原因 |
+| 离线规则引擎 | 无 AI 时不再吐固定话术：`analyzeInput()` 从你贴的原文里抽金额、工期紧迫词、加需求词、含糊词、砍价词、长期合作词，据此算风险等级、时薪与工时，输出里回引原文片段（`你贴的原文（N 字符）："…"`）。只按文本规则判断，不理解语义 |
 | 数据存储 | 优先平台 `setStorage`/`getStorage`（客户端 9.46+），老版本回落内存 + `localStorage`；旧数据一次性迁移到平台存储 |
 
 打包与自测：
@@ -84,7 +87,7 @@ python -m venv .venv
 ```powershell
 .\.venv\Scripts\python.exe .skill\minitool-zip-builder\scripts\audit_artifact.py overseas-copilot-minitool
 Compress-Archive -Path overseas-copilot-minitool\* -DestinationPath ..\Upload_ver\overseas-copilot-minitool-v2.zip -Force
-$env:CDP_PORT=9333; node scripts\minitool_check.mjs        # 16 项断言：平台 AI / 回落 / 无 undefined
+$env:CDP_PORT=9333; node scripts\minitool_check.mjs        # 19 项断言：平台 AI / 回落 / 离线读原文 / 无 undefined
 ```
 
 上传前请自行完成三步验证（我这边只做到本地桩验证）：**创服平台模拟器跑一遍完整流程 → Android 真机扫码 → iOS 真机扫码**。真机上没看到「来源：平台 AI」时，说明该 appId 还没加白，此时走离线引擎属于预期行为，需在群里提交 uid 让平台加白。

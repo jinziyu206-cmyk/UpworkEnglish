@@ -16,6 +16,7 @@ import path from 'node:path';
 const DIR = path.resolve(process.argv[2] || 'overseas-copilot-minitool');
 const PORT = 8123;
 const CDP_PORT = process.env.CDP_PORT || 9333;
+const STOP_OFFLINE = process.env.STOP_OFFLINE === '1' ? 'true' : 'false';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8' };
 
@@ -118,11 +119,21 @@ const DRIVER = `(async () => {
   /* 2. 未加白 → 回落离线 */
   window.__stub.aiMode = 'not_allowed';
   click('[data-action="run-evaluate"]');
-  await waitFor(() => ((document.getElementById('eval-result') || {}).textContent || '').indexOf('离线引擎') >= 0, 6000);
+  await waitFor(() => ((document.getElementById('eval-result') || {}).textContent || '').indexOf('离线规则引擎') >= 0, 6000);
   out = (document.getElementById('eval-result') || {}).innerHTML || '';
-  rec(out.indexOf('来源：离线引擎') >= 0, '未加白回落离线引擎');
+  rec(out.indexOf('来源：离线规则引擎') >= 0, '未加白回落离线引擎');
   rec(out.indexOf('未开放') >= 0 || out.indexOf('未加白') >= 0, '回落原因写进界面', out.replace(/<[^>]+>/g, ' ').slice(-60));
   rec(!hasU(out), '回落结果无 undefined');
+
+  /* 2b. 离线引擎必须吃到原文，而不是固定话术 */
+  type('#eval-input', 'Hi, I need a bakery logo, 3 concepts, budget $50, deliver tomorrow morning.');
+  click('[data-action="run-evaluate"]');
+  await waitFor(() => ((document.getElementById('eval-result') || {}).textContent || '').indexOf('紧急工期信号') >= 0, 6000);
+  const offlineText = (document.getElementById('eval-result') || {}).textContent || '';
+  rec(offlineText.indexOf('$50') >= 0, '离线引擎读到原文金额');
+  rec(offlineText.indexOf('紧急工期信号') >= 0, '离线引擎读到原文工期词');
+  rec(offlineText.indexOf('还可以接') < 0, '离线结论不是固定话术');
+  if (${STOP_OFFLINE}) return { log, fails, errs: window.__errs || [], calls: window.__stub.calls };
 
   /* 3. 额度用完 */
   window.__stub.aiMode = 'quota';
@@ -142,7 +153,7 @@ const DRIVER = `(async () => {
   click('[data-action="run-simulate"]');
   await waitFor(() => ((document.getElementById('sim-result') || {}).textContent || '').indexOf('来源') >= 0, 8000);
   out = (document.getElementById('sim-result') || {}).textContent || '';
-  rec(out.indexOf('离线引擎') >= 0, '空 choices 回落离线引擎');
+  rec(out.indexOf('离线规则引擎') >= 0, '空 choices 回落离线引擎');
 
   /* 5. 记忆写法：复盘成功后写回 updatedNotes */
   window.__stub.aiMode = 'ok';

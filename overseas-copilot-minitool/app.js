@@ -141,7 +141,65 @@
     }
   };
 
-  /* ============ 二、AI 服务（离线 Mock 数据层） ============ */
+  /* ============ 二、AI 服务（离线规则引擎） ============ */
+
+  /* 离线引擎不是「固定话术」：先把你贴进来的原文过一遍规则，结论和证据都挂在原文上。
+   * 这里只做可解释的规则判断，不编造客户没说过的话。 */
+  function analyzeInput(text, project) {
+    var raw = String(text === null || text === undefined ? '' : text);
+    var trimmed = raw.trim();
+    var lower = trimmed.toLowerCase();
+
+    var budget = 0;
+    var money = lower.match(/\$\s*([0-9]+(?:\.[0-9]+)?)/) || trimmed.match(/([0-9]+)\s*(?:美元|美金|刀|块)/);
+    if (money) budget = Number(money[1]) || 0;
+
+    var floor = 0;
+    var floorMoney = String((project && project.bottomLine) || '').match(/\$\s*([0-9]+)/);
+    if (floorMoney) floor = Number(floorMoney[1]) || 0;
+
+    var features = {
+      urgent: /(tomorrow|today|tonight|asap|right away|within (a|one|\d+) (day|hour)|by (mon|tue|wed|thu|fri|sat|sun)|明天|今天|马上|立刻|今晚|本周五|周五|当天|尽快)/i.test(trimmed),
+      creep: /(also|additional|as well|one more|extra|another|can we add|add (a|an)|再加|另外|顺便|还有一个|额外|能不能再)/i.test(trimmed),
+      vague: /(simple|easy|quick|just a|small|basic|straightforward|简单|随便|小功能|基础就好|不难)/i.test(trimmed),
+      discount: /(budget|cheap|cheaper|lower price|discount|too expensive|cheaper than|预算|便宜|太贵|砍价|价格高|降点)/i.test(trimmed),
+      longTerm: /(long[- ]?term|repeat|ongoing|future work|长期|以后都|后续还有很多)/i.test(trimmed),
+      scopeHeavy: /(dashboard|admin|export|csv|api|integration|multi[- ]?language|mobile app|后台|导出|接口|多语言|小程序|爬虫|爬取)/i.test(trimmed),
+      unclear: /(not sure|maybe|something like|you know|whatever|不确定|类似|随便做|你看着办)/i.test(trimmed)
+    };
+
+    var chars = trimmed.length;
+    var words = trimmed ? trimmed.split(/\s+/).length : 0;
+    var hours = 4 + Math.round(chars / 120) * 2;
+    if (features.scopeHeavy) hours += 6;
+    if (features.creep) hours += 3;
+    if (features.vague) hours += 2;
+    if (features.urgent && hours > 8) hours = Math.max(8, hours - 2); // 急单通常意味着压缩质量
+    if (hours > 60) hours = 60;
+
+    var flags = 0;
+    if (features.urgent) flags += 1;
+    if (features.creep) flags += 1;
+    if (features.vague) flags += 1;
+    if (features.discount) flags += 1;
+    if (features.unclear) flags += 1;
+    if (floor && budget && budget < floor * 0.6) flags += 2;
+    else if (floor && budget && budget < floor) flags += 1;
+    if (chars < 20) flags += 1;
+
+    return {
+      raw: trimmed,
+      snippet: trimmed.length > 42 ? trimmed.slice(0, 42) + '…' : trimmed,
+      chars: chars,
+      words: words,
+      budget: budget,
+      floor: floor,
+      hours: hours,
+      flags: flags,
+      features: features
+    };
+  }
+
   var AIService = {
     delay: function (ms) {
       return new Promise(function (resolve) { window.setTimeout(resolve, ms); });
@@ -149,38 +207,88 @@
 
     evaluateBusiness: function (project, inputText) {
       var self = this;
-      return self.delay(700).then(function () {
-        var text = String(inputText || '').toLowerCase();
-        var heavy = text.length > 160;
+      return self.delay(400).then(function () {
+        var a = analyzeInput(inputText, project);
+        var f = a.features;
+
+        var riskLevel = a.flags >= 5 ? '高风险 · 预算与工期明显不匹配'
+          : a.flags >= 3 ? '中高风险 · 存在范围蔓延信号'
+            : a.flags >= 1 ? '中低风险 · 需要先锁边界'
+              : '低风险 · 信息足够，可正常推进';
+
+        var verdict = a.flags >= 5 ? '建议婉拒或大幅改条件（当前条件接近无偿加班）'
+          : a.flags >= 2 ? '建议有条件接单（加条件后再接）'
+            : '可以接，先把边界写进邮件';
+
+        var subtext = ['你贴的原文（' + a.chars + ' 字符）：" ' + a.snippet + ' "'];
+        if (a.budget && a.floor) {
+          subtext.push('客户给的 $' + a.budget + ' 对上你的底线 $' + a.floor + '，' +
+            (a.budget < a.floor ? '还差 $' + (a.floor - a.budget) + '，需要靠缩范围或加价补回来。' : '价格本身不冲突，问题在范围。'));
+        } else if (a.budget) {
+          subtext.push('原文报了 $' + a.budget + '，但你的档案里没有可比的底线金额，建议先把底线写进「我的人设 / 项目档案」。');
+        } else if (a.floor) {
+          subtext.push('原文没提金额，你的底线是 $' + a.floor + '；不先问清预算就报价，大概率被压。');
+        }
+        if (f.urgent) subtext.push('出现紧急工期信号（tomorrow / 明天 / 尽快），这类单通常要求先牺牲质量再免费返工。');
+        if (f.creep) subtext.push('原文有「再加一个 / also / extra」类措辞，是典型的口头加需求前兆，必须当场写进范围外。');
+        if (f.vague) subtext.push('用词偏「simple / 简单 / 随便」，但实际要求往往更复杂，得先让客户用样本说话。');
+        if (f.discount) subtext.push('出现砍价信号（budget / cheaper / 太贵），下一轮大概率要跟你磨价。');
+        if (f.unclear) subtext.push('原文里有「不确定 / 类似 / you know」，说明客户自己还没想清楚，接单前要逼出验收标准。');
+        if (f.longTerm) subtext.push('提到长期合作，通常用来压首单价格，别拿首单当试用期。');
+        if (subtext.length === 1) subtext.push('没识别到明显坑点词，但仍要确认验收标准与交付物清单。');
+
+        var hourly = a.budget ? Math.round(a.budget / a.hours) : 0;
+        var costRisk = '按原文推断约 ' + a.hours + ' 小时（含调试与沟通）' +
+          (hourly ? '，$' + a.budget + ' 折算时薪约 $' + hourly + '/小时' : '，原文未给金额，先别报固定价') +
+          (f.urgent ? '；紧急工期会额外增加熬夜与返工风险。' : '。');
+
+        var advice = [];
+        advice.push('先把验收标准落成一句可验证的话：交付物 × 数量 × 通过条件。');
+        if (f.creep || f.vague) advice.push('把「本期不做的部分」写进邮件，超出范围按小时计费。');
+        if (f.urgent) advice.push('工期压缩就换条件：要么加价，要么砍范围，两样都不动就别接。');
+        if (a.budget && a.floor && a.budget < a.floor) advice.push('报价不要跟着客户走，直接给 $' + a.floor + ' 起的固定价，并说明为什么贵。');
+        if (f.unclear) advice.push('让客户给 2-3 个样本或参考链接，没样本不给承诺准确率。');
+        if (advice.length === 1) advice.push('把这次的交付物与时间点写进项目档案，后续按档案推进。');
+
         return {
-          verdict: '建议有条件接单（Depends + 锁定边界）',
-          riskLevel: heavy ? '中高风险 · 警惕隐性需求蔓延' : '中低风险 · 警惕隐性需求蔓延',
-          subtext: [
-            "客户提到 “simple script”（简单脚本），但同时要求 “handle messy PDFs”（处理格式混乱的 PDF），这里存在约 60% 的数据清洗工作量。",
-            "客户强调 “looking for long-term partner”，大概率是想以此压低首单报价。"
-          ],
-          costRisk: '预估真实开发耗时 8~10 小时（含异常格式调试）。若报价低于 $450，时薪将低于你的底线，且存在熬夜改格式风险。',
-          advice: '先要求 3 份典型样本做准确率测试，再锁定固定工期与总价；把“格式适配”明确写进需求边界，超出部分按小时计费。'
+          verdict: verdict,
+          riskLevel: riskLevel,
+          subtext: subtext,
+          costRisk: costRisk,
+          advice: advice.join(' ')
         };
       });
     },
 
-    generateReplies: function (project, decision, persona) {
+    generateReplies: function (project, decision, persona, inputText) {
       var self = this;
-      return self.delay(600).then(function () {
-        var cond = '先提供 3 份典型样本测试准确率，再锁定最终工期与总价';
+      return self.delay(500).then(function () {
+        var a = analyzeInput(inputText, project);
         var role = (persona && persona.role) || DEFAULT_PERSONA.role;
         var exp = (persona && persona.exp) || DEFAULT_PERSONA.exp;
         var head = decision === 'accept' ? 'Great, let us move forward. ' :
           decision === 'reject' ? 'Thanks for the details, but this one is not a fit for me right now. ' : '';
+        var moneyLine = a.budget
+          ? '$' + a.budget + ' works only if the scope stays exactly as described.'
+          : 'Before I quote a fixed price, I need to see the actual scope.';
+        var edgeLine = a.features.vague || a.features.unclear
+          ? 'Your brief used "simple", but in practice these always hide edge cases.'
+          : 'Requirements like this usually hide a few edge cases in the data or the workflow.';
+        var cond = 'share 2-3 real samples first, then lock a fixed scope, timeline and price';
+
         return {
-          chatVersion: head + "Hi! I've reviewed your requirements and this aligns closely with my recent " + role +
-            ' projects. Before we jump into coding, I noticed messy PDFs can cause edge cases. How about we test 3 sample files first (' +
-            cond + ') so I can give you a fixed timeline and cost?',
-          emailVersion: 'Subject: Next steps & edge-case check for your project\n\nHi there,\n\nThank you for sharing the project details. Based on my experience (' +
-            exp + '), the core workflow is very straightforward.\n\nTo balance speed and cost and avoid unexpected delays later, I recommend we align on one key boundary upfront:\n- ' +
-            cond + '\n\nCould you share 2-3 sample inputs and your current setup? Once reviewed, I will send over a clear milestone breakdown.\n\nBest regards,\nYour Tech Partner',
-          strategyTip: "💡 话术心机：用 'Before we jump into coding' 展现老手风范，直接索要样本把主动权握在自己手里。"
+          chatVersion: head + 'Hi! I read your message and ' + edgeLine + ' ' + moneyLine +
+            ' Can we ' + cond + '?',
+          emailVersion: 'Subject: Next steps & scope check for your request\n\nHi there,\n\n' +
+            'Thanks for the details: "' + a.snippet + '"\n\n' +
+            'Based on my experience (' + exp + '), the core workflow is straightforward, but ' +
+            (a.features.urgent ? 'the deadline you mentioned leaves no room for rework, ' : '') +
+            (a.features.creep ? 'the extra item you mentioned is outside the original brief, ' : '') +
+            'so I want to agree on one boundary before we start:\n- ' + cond + '\n\n' +
+            (a.budget ? 'On budget: $' + a.budget + ' covers ' + a.hours + ' hours of focused work if the scope stays as described.\n\n' : '') +
+            'Could you share 2-3 sample inputs and your current setup? Once reviewed, I will send a milestone breakdown.\n\nBest regards,\n' +
+            'Your ' + role,
+          strategyTip: '💡 话术心机：把你原话里的「' + a.snippet + '」回引一句，客户会知道你认真读过，而不是模板回复。'
         };
       });
     },
@@ -208,14 +316,24 @@
 
     simulateClient: function (project, reply) {
       var self = this;
-      return self.delay(600).then(function () {
-        var len = String(reply || '').split(/\s+/).length;
-        return {
-          encouragement: len >= 12
-            ? '你没有跟着报价走，而是先把话题拉回“交付质量与边界”，这一点非常稳，客户会感到你是有原则的专家。'
-            : '你回应得很及时，没有冷场。再加一句关于“数据质量决定工期”的说明，说服力会更强。',
-          upgradedReply: "I understand budget matters. The $250 quote usually assumes clean, well-structured files. Your documents are mixed-format, so about 60% of the work is data cleaning and edge-case handling. I can deliver a fixed scope with sample-verified accuracy in 3 days — that protects both your launch date and my quality bar."
-        };
+      return self.delay(500).then(function () {
+        var a = analyzeInput(reply, project);
+        var hasBoundary = /(scope|boundary|sample|edge case|fixed|milestone|范围|样本|边界|固定价)/i.test(a.raw);
+        var hasMoney = a.budget > 0 || /(\$|\d+\s*(usd|dollars)|价格|报价)/i.test(a.raw);
+        var hasQuality = /(quality|accuracy|test|reliable|verify|质量|准确|测试|稳定)/i.test(a.raw);
+
+        var encouragement = '你写了 ' + a.words + ' 个词，开头是「' + a.snippet + '」。';
+        if (hasBoundary) encouragement += '你把话题拉回了范围和边界，这是这类砍价对话里最值钱的动作。';
+        else if (hasMoney) encouragement += '你正面回应了价格，没有躲，这比含糊过去强；但还缺一句「贵在哪」。';
+        else if (hasQuality) encouragement += '你在谈质量与可靠性，方向对，再补一句具体数字会更有说服力。';
+        else encouragement += '回应及时没冷场，不过全程没提范围与验收标准，客户会继续压价。';
+
+        var upgraded = 'I understand budget matters. ';
+        if (a.budget) upgraded += 'The $' + a.budget + ' quote usually assumes clean, well-defined inputs. ';
+        upgraded += 'What you described ("' + a.snippet + '") is about ' + a.hours + ' hours of work once edge cases are handled. ' +
+          'I can commit to a fixed scope with sample-verified acceptance in 3 days — that protects both your launch date and my quality bar.';
+
+        return { encouragement: encouragement, upgradedReply: upgraded };
       });
     },
 
@@ -242,9 +360,23 @@
   var STAGES = ['1.破冰竞标', '2.谈需求', '3.报价砍价', '4.防改需求', '5.汇报进度', '6.催尾款'];
 
   /* ---- 平台 AI 通道（失败即回落离线引擎） ---- */
+  var aiState = { ok: null, note: '' };
+
   function aiRun(task, payload) {
-    if (!window.MiniAI) return Promise.reject(new Error('AI_UNAVAILABLE'));
-    return window.MiniAI.run(task, payload);
+    if (!window.MiniAI) {
+      aiState.ok = false;
+      aiState.note = '当前环境没有平台 AI';
+      return Promise.reject(new Error('AI_UNAVAILABLE'));
+    }
+    return window.MiniAI.run(task, payload).then(function (res) {
+      aiState.ok = true;
+      aiState.note = '';
+      return res;
+    }, function (error) {
+      aiState.ok = false;
+      aiState.note = window.MiniAI.note(error);
+      throw error;
+    });
   }
 
   function aiNote(error) {
@@ -252,12 +384,16 @@
   }
 
   function engineLabel() {
-    if (window.MiniAI && window.MiniAI.available()) return '平台 AI · ' + window.MiniAI.model;
-    return '离线引擎';
+    if (window.MiniAI && window.MiniAI.available()) {
+      if (aiState.ok === false) return '离线规则引擎（平台 AI 不可用：' + aiState.note + '）';
+      if (aiState.ok === true) return '平台 AI · ' + window.MiniAI.model;
+      return '平台 AI · ' + window.MiniAI.model + '（尚未调用过）';
+    }
+    return '离线规则引擎（按原文规则判断，不联网）';
   }
 
   function sourceTag(kind, noteText) {
-    var label = kind === 'ai' ? '来源：平台 AI' : '来源：离线引擎';
+    var label = kind === 'ai' ? '来源：平台 AI' : '来源：离线规则引擎 · 结果由你贴的原文规则生成';
     if (noteText) label += '（' + noteText + '）';
     return '<p class="t-2xs faint" style="margin-top:8px;">' + esc(label) + '</p>';
   }
@@ -676,7 +812,7 @@
       area.innerHTML = repliesHtml(res) + sourceTag('ai');
     })['catch'](function (error) {
       var noteText = aiNote(error);
-      AIService.generateReplies(project, decision, persona).then(function (res) {
+      AIService.generateReplies(project, decision, persona, state.lastEvalText).then(function (res) {
         area.innerHTML = repliesHtml(res) + sourceTag('offline', noteText);
       });
     });
@@ -804,11 +940,22 @@
       paintReview(res, 'ai');
     })['catch'](function (error) {
       var noteText = aiNote(error);
-      saveNotes((project && project.historyNotes ? project.historyNotes + ' | ' : '') + '最新约定：已同步阶段进展并确认边界。');
+      var a = analyzeInput(text, project);
+      var agreements = [];
+      if (a.budget) agreements.push('预算 $' + a.budget + ' 按 ' + a.hours + ' 小时工作量折算，超出部分另计。');
+      if (a.features.urgent) agreements.push('工期紧急，本次只交付首期范围，其余排到二期。');
+      if (a.features.creep) agreements.push('原文提到的额外需求已列为二期，不在本次报价内。');
+      if (a.features.unclear) agreements.push('验收标准需客户提供 2-3 个样本后才确认。');
+      if (agreements.length === 0) agreements.push('已同步当前进展，并约定下一轮交付物与时间点。');
+      saveNotes((project && project.historyNotes ? project.historyNotes + ' | ' : '') + '最新约定：' + agreements.join('；'));
       paintReview({
-        summary: '最新约定已写入左侧记忆卡，后续写信与提词会自动遵循。',
-        newAgreements: [],
-        scores: { boundary: 92, trust: 88, price: 95 },
+        summary: '离线规则引擎从你贴的记录里提炼出 ' + agreements.length + ' 条约定，已写回左侧记忆卡。',
+        newAgreements: agreements,
+        scores: {
+          boundary: Math.max(40, 96 - a.flags * 7),
+          trust: Math.max(45, 92 - a.flags * 5),
+          price: Math.max(40, 94 - (a.budget && a.floor && a.budget < a.floor ? 20 : 0) - a.flags * 3)
+        },
         updatedNotes: ''
       }, 'offline', noteText);
     });
